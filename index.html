@@ -27,7 +27,9 @@
         <div class="controls-pill" id="controlsHint">
           <span><kbd>Space</kbd> / <kbd>↑</kbd> / <kbd>W</kbd> 跳跃</span>
           <span class="sep">·</span>
-          <span><kbd>↓</kbd> / <kbd>S</kbd> 弯腰滑行</span>
+          <span><kbd>↓</kbd> / <kbd>S</kbd> 滑行</span>
+          <span class="sep">·</span>
+          <span><kbd>J</kbd> / <kbd>F</kbd> 飞镖</span>
         </div>
       </div>
     </header>
@@ -39,7 +41,10 @@
     <!-- Touch / Click Action Pad for mobile or mouse testing -->
     <div class="touch-controls" id="touchControls">
       <button class="touch-btn touch-btn--slide" id="btnSlide" type="button">弯腰 / 滑行 (↓)</button>
-      <button class="touch-btn touch-btn--jump" id="btnJump" type="button">跳跃 (Space)</button>
+      <div class="touch-right-group">
+        <button class="touch-btn touch-btn--attack" id="btnAttack" type="button">飞镖 (J)</button>
+        <button class="touch-btn touch-btn--jump" id="btnJump" type="button">跳跃 (Space)</button>
+      </div>
     </div>
 
     <!-- Start Screen Overlay -->
@@ -48,17 +53,21 @@
         <div class="panel-badge">北京故宫 · 暗夜秘卷</div>
         <h1 class="game-title">紫禁飞檐</h1>
         <p class="game-subtitle">
-          传闻子夜时分，故宫屋脊之上藏有失落的皇城秘宝。受邀而来的少年探险家<strong>刘邦舒</strong>已整装待发——纵身跃过悬空飞檐，俯身掠过低垂宫梁，冲破御猫与夜蝠的防线，开启属于你的屋顶极速狂奔！
+          传闻子夜时分，故宫屋脊之上藏有失落的皇城秘宝。受邀而来的少年探险家<strong>刘邦舒</strong>已整装待发——纵身跃过悬空飞檐，俯身掠过低垂宫梁，挥镖击退御猫与夜蝠，开启属于你的屋顶极速狂奔！
         </p>
 
-        <div class="guide-grid">
+        <div class="guide-grid guide-grid--three">
           <div class="guide-item">
             <div class="guide-key"><kbd>Space</kbd> / <kbd>↑</kbd> / <kbd>W</kbd></div>
-            <div class="guide-desc"><strong>跳跃</strong>：飞跃屋檐空隙、御猫与脊兽</div>
+            <div class="guide-desc"><strong>跳跃</strong>：飞跃屋檐空隙与脊兽</div>
           </div>
           <div class="guide-item">
             <div class="guide-key"><kbd>↓</kbd> / <kbd>S</kbd>（可长按）</div>
-            <div class="guide-desc"><strong>弯腰 / 滑行</strong>：压低身形穿过夜蝠与低悬宫梁</div>
+            <div class="guide-desc"><strong>弯腰 / 滑行</strong>：穿过低悬宫梁</div>
+          </div>
+          <div class="guide-item">
+            <div class="guide-key"><kbd>J</kbd> / <kbd>F</kbd></div>
+            <div class="guide-desc"><strong>掷飞镖</strong>：击飞御猫与夜蝠（+50分）</div>
           </div>
         </div>
 
