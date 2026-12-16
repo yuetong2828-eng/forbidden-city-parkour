@@ -21,6 +21,7 @@
   const soundIcon = document.getElementById('soundIcon');
   const btnJump = document.getElementById('btnJump');
   const btnSlide = document.getElementById('btnSlide');
+  const btnAttack = document.getElementById('btnAttack');
 
   const STORAGE_KEY = 'forbidden_city_parkour_best_v1';
 
@@ -38,9 +39,12 @@
   const MIN_SLIDE_TIME = 0.44;
   const BASE_SPEED = 365;
   const MAX_SPEED = 620;
-  const SPEED_ACCEL = 5.5; // px/s per second
+  const SPEED_ACCEL = 5.5;
+  const ATTACK_COOLDOWN = 0.34;
+  const DART_SPEED = 860;
+  const DART_KILL_BONUS = 50;
 
-  // Web Audio sound synthesizer: Guqin (古琴) & Bamboo Flute (笛子) Pentatonic BGM + Action SFX
+  // Web Audio sound synthesizer: Guqin & Bamboo Flute Pentatonic BGM + Action SFX
   const SoundFX = {
     enabled: true,
     ctx: null,
@@ -53,26 +57,23 @@
     bgmStep: 0,
     nextNoteTime: 0,
 
-    // D Major Pentatonic scale (宫商角徵羽: D, E, F#, A, B)
-    // Bamboo Flute (笛子) bright lyrical night-run melody (D5 - B5)
     FLUTE_MELODY: [
       587.33, null, 659.25, 739.99, 880.00, null, 739.99, 659.25,
       587.33, 659.25, 880.00, null, 987.77, 880.00, 739.99, 659.25,
       880.00, null, 987.77, 1174.66, 987.77, 880.00, 739.99, null,
       659.25, 739.99, 880.00, 739.99, 659.25, 587.33, null, null
     ],
-    // Guqin (古琴) resonant plucked accompaniment & harmonics (D3 - A4)
     GUQIN_NOTES: {
-      0:  { freq: 146.83, slideFrom: 130.81, dur: 0.95 }, // D3 with classic upward slide (绰)
-      4:  { freq: 220.00, slideFrom: null,   dur: 0.80 }, // A3
-      8:  { freq: 196.00, slideFrom: 185.00, dur: 0.90 }, // G3
-      11: { freq: 440.00, slideFrom: null,   dur: 0.55 }, // A4 harmonic (泛音)
-      12: { freq: 146.83, slideFrom: null,   dur: 0.95 }, // D3
-      16: { freq: 220.00, slideFrom: 196.00, dur: 0.85 }, // A3
-      20: { freq: 293.66, slideFrom: null,   dur: 0.75 }, // D4
-      23: { freq: 587.33, slideFrom: null,   dur: 0.50 }, // D5 harmonic (泛音)
-      24: { freq: 220.00, slideFrom: null,   dur: 0.85 }, // A3
-      28: { freq: 146.83, slideFrom: 164.81, dur: 1.05 }  // D3 downward slide (注)
+      0:  { freq: 146.83, slideFrom: 130.81, dur: 0.95 },
+      4:  { freq: 220.00, slideFrom: null,   dur: 0.80 },
+      8:  { freq: 196.00, slideFrom: 185.00, dur: 0.90 },
+      11: { freq: 440.00, slideFrom: null,   dur: 0.55 },
+      12: { freq: 146.83, slideFrom: null,   dur: 0.95 },
+      16: { freq: 220.00, slideFrom: 196.00, dur: 0.85 },
+      20: { freq: 293.66, slideFrom: null,   dur: 0.75 },
+      23: { freq: 587.33, slideFrom: null,   dur: 0.50 },
+      24: { freq: 220.00, slideFrom: null,   dur: 0.85 },
+      28: { freq: 146.83, slideFrom: 164.81, dur: 1.05 }
     },
 
     initContext() {
@@ -93,7 +94,6 @@
         this.sfxGain.gain.value = 0.65;
         this.sfxGain.connect(this.masterGain);
 
-        // Pre-generate 1.0s white noise buffer for flute breath & tile slide friction
         const len = Math.floor(this.ctx.sampleRate * 1.0);
         const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
         const data = buf.getChannelData(0);
@@ -130,7 +130,6 @@
       }
     },
 
-    // Synthesize Bamboo Flute (笛子): expressive sine/triangle tone + vibrato + soft bamboo breath
     scheduleFlute(freq, time, duration, volume) {
       const ac = this.ctx;
       const oscMain = ac.createOscillator();
@@ -144,13 +143,11 @@
       oscMain.frequency.setValueAtTime(freq * 0.985, time);
       oscMain.frequency.exponentialRampToValueAtTime(freq, time + 0.045);
 
-      // Subtle second harmonic gives bamboo flute reed warmth
       oscOver.type = 'triangle';
       oscOver.frequency.setValueAtTime(freq * 2, time);
       const overGain = ac.createGain();
       overGain.gain.value = 0.09;
 
-      // Gentle vibrato (吟音)
       vibrato.type = 'sine';
       vibrato.frequency.setValueAtTime(5.4, time);
       vibGain.gain.setValueAtTime(0, time);
@@ -172,7 +169,6 @@
       oscOver.connect(overGain).connect(filter);
       filter.connect(env).connect(this.bgmGain);
 
-      // Soft airy bamboo breath at note onset
       if (this.noiseBuffer) {
         const breath = ac.createBufferSource();
         breath.buffer = this.noiseBuffer;
@@ -197,7 +193,6 @@
       vibrato.stop(time + duration + 0.05);
     },
 
-    // Synthesize Guqin (古琴): warm silk-string pluck + sliding pitch bend + wooden body resonance
     scheduleGuqin(noteObj, time, volume) {
       const ac = this.ctx;
       const { freq, slideFrom, dur } = noteObj;
@@ -223,7 +218,6 @@
       const harmGain = ac.createGain();
       harmGain.gain.value = 0.28;
 
-      // Lowpass sweep mimics silk string damping over time
       filter.type = 'lowpass';
       filter.frequency.setValueAtTime(1900, time);
       filter.frequency.exponentialRampToValueAtTime(420, time + dur);
@@ -245,7 +239,6 @@
     schedulePercussion(step, time) {
       const ac = this.ctx;
       if (step % 8 === 0) {
-        // Gentle night-watch drum pulse on downbeat
         const osc = ac.createOscillator();
         const gain = ac.createGain();
         osc.type = 'sine';
@@ -257,7 +250,6 @@
         osc.start(time);
         osc.stop(time + 0.14);
       } else if (step % 4 === 2) {
-        // Subtle wooden clack (木鱼/梆子)
         const osc = ac.createOscillator();
         const gain = ac.createGain();
         osc.type = 'sine';
@@ -274,7 +266,7 @@
     tickBgm() {
       if (!this.bgmPlaying || !this.enabled || !this.ctx) return;
       const ac = this.ctx;
-      const stepDur = 0.22; // ~136 BPM brisk night-run tempo
+      const stepDur = 0.22;
 
       if (this.nextNoteTime < ac.currentTime - 0.15) {
         this.nextNoteTime = ac.currentTime + 0.03;
@@ -286,7 +278,6 @@
         const guqinNote = this.GUQIN_NOTES[idx];
 
         if (fluteNote) {
-          // Extend duration slightly if next step is a rest
           const nextIsRest = this.FLUTE_MELODY[(idx + 1) % this.FLUTE_MELODY.length] === null;
           const noteDur = nextIsRest ? stepDur * 1.75 : stepDur * 0.92;
           this.scheduleFlute(fluteNote, this.nextNoteTime, noteDur, 0.11);
@@ -321,24 +312,89 @@
       }
     },
 
+    playThrowDart() {
+      const ac = this.ensure();
+      if (!ac) return;
+      const now = ac.currentTime;
+
+      // Crisp metallic dart whiz
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(1150, now);
+      osc.frequency.exponentialRampToValueAtTime(420, now + 0.09);
+      gain.gain.setValueAtTime(0.14, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      osc.connect(gain).connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.11);
+
+      if (this.noiseBuffer) {
+        const noise = ac.createBufferSource();
+        noise.buffer = this.noiseBuffer;
+        const bp = ac.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(2800, now);
+        bp.Q.value = 3.0;
+        const nGain = ac.createGain();
+        nGain.gain.setValueAtTime(0.08, now);
+        nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+        noise.connect(bp).connect(nGain).connect(this.sfxGain);
+        noise.start(now);
+        noise.stop(now + 0.09);
+      }
+    },
+
+    playDartHit() {
+      const ac = this.ensure();
+      if (!ac) return;
+      const now = ac.currentTime;
+
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(660, now);
+      osc.frequency.exponentialRampToValueAtTime(1320, now + 0.08);
+      gain.gain.setValueAtTime(0.16, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      osc.connect(gain).connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.15);
+    },
+
+    playDartDeflect() {
+      const ac = this.ensure();
+      if (!ac) return;
+      const now = ac.currentTime;
+
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(520, now);
+      osc.frequency.exponentialRampToValueAtTime(240, now + 0.07);
+      gain.gain.setValueAtTime(0.06, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+      osc.connect(gain).connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.09);
+    },
+
     playJump() {
       const ac = this.ensure();
       if (!ac) return;
       const now = ac.currentTime;
 
-      // Crisp upward pentatonic leap tone
       const osc = ac.createOscillator();
       const gain = ac.createGain();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(293.66, now); // D4
-      osc.frequency.exponentialRampToValueAtTime(587.33, now + 0.12); // D5
+      osc.frequency.setValueAtTime(293.66, now);
+      osc.frequency.exponentialRampToValueAtTime(587.33, now + 0.12);
       gain.gain.setValueAtTime(0.18, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
       osc.connect(gain).connect(this.sfxGain);
       osc.start(now);
       osc.stop(now + 0.17);
 
-      // Light air whoosh
       if (this.noiseBuffer) {
         const noise = ac.createBufferSource();
         noise.buffer = this.noiseBuffer;
@@ -359,7 +415,6 @@
       if (!ac) return;
       const now = ac.currentTime;
 
-      // Tile & cloth slide friction sound (filtered noise sweep)
       if (this.noiseBuffer) {
         const noise = ac.createBufferSource();
         noise.buffer = this.noiseBuffer;
@@ -378,7 +433,6 @@
         noise.stop(now + 0.28);
       }
 
-      // Subtle low crouch body drop
       const osc = ac.createOscillator();
       const gain = ac.createGain();
       osc.type = 'sine';
@@ -428,7 +482,6 @@
       if (!ac) return;
       const now = ac.currentTime;
 
-      // Impact thump
       const osc1 = ac.createOscillator();
       const filter = ac.createBiquadFilter();
       const gain1 = ac.createGain();
@@ -443,7 +496,6 @@
       osc1.start(now);
       osc1.stop(now + 0.31);
 
-      // Descending failure alert chime
       const osc2 = ac.createOscillator();
       const gain2 = ac.createGain();
       osc2.type = 'triangle';
@@ -479,12 +531,17 @@
   const input = {
     jumpPressed: false,
     slideHeld: false,
-    jumpBuffer: 0
+    jumpBuffer: 0,
+    attackCooldown: 0,
+    throwAnimTimer: 0
   };
 
   // World entities
   let roofs = [];
   let obstacles = [];
+  let darts = [];
+  let launchedEnemies = [];
+  let floatingTexts = [];
   let particles = [];
   let ambientLeaves = [];
   let stars = [];
@@ -517,7 +574,6 @@
     currentRoof: null
   };
 
-  // Sprite definitions and processed offscreen canvases
   const SPRITE_SPECS = {
     run: { src: 'run.png', targetH: 96, hitWRatio: 0.44, hitHRatio: 0.84 },
     jump: { src: 'jump.png', targetH: 102, hitWRatio: 0.42, hitHRatio: 0.74 },
@@ -538,12 +594,10 @@
     const data = imgData.data;
     const total = w * h;
 
-    // Detect whether corners are already transparent
     const cornerAlpha = data[3];
     const hasTransparentBg = cornerAlpha < 20 && data[((w - 1) * 4) + 3] < 20;
 
     if (!hasTransparentBg) {
-      // Edge-seeded BFS flood-fill to remove connected exterior white background only
       const bgMask = new Uint8Array(total);
       const queue = new Int32Array(total);
       let head = 0;
@@ -598,7 +652,6 @@
         }
       }
 
-      // Clear background pixels & soften light anti-aliased fringe along silhouette
       for (let idx = 0; idx < total; idx++) {
         const p = idx * 4;
         if (bgMask[idx]) {
@@ -632,7 +685,6 @@
       octx.putImageData(imgData, 0, 0);
     }
 
-    // Tight crop bounds of visible character pixels
     let minX = w;
     let minY = h;
     let maxX = 0;
@@ -655,7 +707,6 @@
     const cw = maxX - minX + 1;
     const ch = maxY - minY + 1;
 
-    // Compute lower-body horizontal centroid so feet/torso stay aligned across poses
     const footStartY = minY + Math.floor(ch * 0.68);
     let sumX = 0;
     let countX = 0;
@@ -912,11 +963,11 @@
     while (cursor < roof.x + roof.w - safeEnd) {
       const roll = Math.random();
       let type = 'cat';
-      if (roll < 0.30) {
+      if (roll < 0.34) {
         type = 'cat';
       } else if (roll < 0.54) {
         type = 'ridge';
-      } else if (roll < 0.80) {
+      } else if (roll < 0.84) {
         type = 'bat';
       } else {
         type = 'beam';
@@ -1003,7 +1054,12 @@
     roofCount = 0;
     roofs = [];
     obstacles = [];
+    darts = [];
+    launchedEnemies = [];
+    floatingTexts = [];
     particles = [];
+    input.attackCooldown = 0;
+    input.throwAnimTimer = 0;
 
     const startRoof = createRoof(-60, 445, 1180, true);
     roofs.push(startRoof);
@@ -1122,6 +1178,29 @@
     }
   }
 
+  function triggerAttack() {
+    if (gameState !== STATE.PLAYING) return;
+    if (input.attackCooldown > 0) return;
+
+    input.attackCooldown = ATTACK_COOLDOWN;
+    input.throwAnimTimer = 0.16;
+
+    const handY = player.sliding
+      ? player.y - 24
+      : (!player.grounded ? player.y - 54 : player.y - 48);
+
+    darts.push({
+      x: player.x + 22,
+      y: handY,
+      vx: DART_SPEED,
+      rot: 0,
+      life: 1.4
+    });
+
+    SoundFX.playThrowDart();
+    spawnBurst(player.x + 18, handY, '#fbd98c', 5, 1);
+  }
+
   function spawnBurst(x, y, color, count, dirBias = 0) {
     for (let i = 0; i < count; i++) {
       particles.push({
@@ -1135,6 +1214,18 @@
         color
       });
     }
+  }
+
+  function spawnFloatingText(x, y, text, color = '#ffe28a') {
+    floatingTexts.push({
+      x,
+      y,
+      vy: -68,
+      text,
+      color,
+      life: 0.72,
+      maxLife: 0.72
+    });
   }
 
   function spawnRunStepDust() {
@@ -1217,6 +1308,8 @@
   function update(dt) {
     elapsed += dt;
     if (shakeTimer > 0) shakeTimer = Math.max(0, shakeTimer - dt);
+    if (input.attackCooldown > 0) input.attackCooldown = Math.max(0, input.attackCooldown - dt);
+    if (input.throwAnimTimer > 0) input.throwAnimTimer = Math.max(0, input.throwAnimTimer - dt);
 
     for (const c of clouds) {
       c.x -= (gameState === STATE.PLAYING ? speed : 90) * c.speedFactor * dt;
@@ -1246,6 +1339,26 @@
       if (p.life <= 0) particles.splice(i, 1);
     }
 
+    for (let i = floatingTexts.length - 1; i >= 0; i--) {
+      const ft = floatingTexts[i];
+      ft.life -= dt;
+      ft.y += ft.vy * dt;
+      ft.vy *= Math.pow(0.18, dt);
+      if (ft.life <= 0) floatingTexts.splice(i, 1);
+    }
+
+    for (let i = launchedEnemies.length - 1; i >= 0; i--) {
+      const le = launchedEnemies[i];
+      le.life -= dt;
+      le.x += le.vx * dt;
+      le.y += le.vy * dt;
+      le.vy += 1250 * dt;
+      le.rot += le.vrot * dt;
+      if (le.life <= 0 || le.x > worldW + 180 || le.y > WORLD_H + 140) {
+        launchedEnemies.splice(i, 1);
+      }
+    }
+
     if (gameState === STATE.READY) {
       const prevCycle = player.runCycle;
       player.runCycle += dt * 11.5;
@@ -1272,6 +1385,67 @@
       ob.x -= dx;
       if (ob.type === 'bat') {
         ob.y = ob.baseY + Math.sin(elapsed * 6.5 + ob.phase) * 5;
+      }
+    }
+
+    // Update darts & check hits against cats and bats
+    for (let i = darts.length - 1; i >= 0; i--) {
+      const d = darts[i];
+      d.life -= dt;
+      d.x += d.vx * dt;
+      d.rot += dt * 28;
+
+      if (Math.random() < 0.7) {
+        particles.push({
+          x: d.x - 10,
+          y: d.y + (Math.random() - 0.5) * 4,
+          vx: -120,
+          vy: (Math.random() - 0.5) * 40,
+          r: 1.8 + Math.random() * 1.6,
+          life: 0.14,
+          maxLife: 0.14,
+          color: '#ffe08a'
+        });
+      }
+
+      const dBox = { x: d.x - 12, y: d.y - 12, w: 24, h: 24 };
+      let consumed = false;
+
+      for (let j = obstacles.length - 1; j >= 0; j--) {
+        const ob = obstacles[j];
+        const oBox = getObstacleHitbox(ob);
+        if (rectsOverlap(dBox, oBox)) {
+          if (ob.type === 'cat' || ob.type === 'bat') {
+            obstacles.splice(j, 1);
+            bonusScore += DART_KILL_BONUS;
+            SoundFX.playDartHit();
+            spawnBurst(ob.x, ob.y - 14, '#fbd98c', 14, 1);
+            spawnBurst(ob.x, ob.y - 14, '#ff7b54', 8, 1);
+            spawnFloatingText(ob.x, ob.y - 34, `+${DART_KILL_BONUS}`);
+            launchedEnemies.push({
+              type: ob.type,
+              variant: ob.variant,
+              x: ob.x,
+              y: ob.type === 'bat' ? ob.y : ob.y - 16,
+              vx: 420 + Math.random() * 140,
+              vy: -460 - Math.random() * 120,
+              rot: 0,
+              vrot: 15 + Math.random() * 6,
+              life: 1.1
+            });
+            consumed = true;
+          } else {
+            // Deflected off hard ridge or beam
+            SoundFX.playDartDeflect();
+            spawnBurst(d.x, d.y, '#d6dde8', 6, -1);
+            consumed = true;
+          }
+          break;
+        }
+      }
+
+      if (consumed || d.life <= 0 || d.x > worldW + 80) {
+        darts.splice(i, 1);
       }
     }
 
@@ -1399,9 +1573,9 @@
       const oBox = getObstacleHitbox(ob);
       if (rectsOverlap(pBox, oBox)) {
         if (ob.type === 'cat') {
-          triggerGameOver('惊动御猫', '故宫屋檐上的守夜御猫受了惊，跳起来越过它吧！');
+          triggerGameOver('惊动御猫', '故宫屋檐上的守夜御猫受了惊，跳起或扔飞镖击退它吧！');
         } else if (ob.type === 'bat') {
-          triggerGameOver('撞上夜蝠', '一只巡夜蝙蝠迎面掠过，按 ↓ 或 S 弯腰滑行即可躲避。');
+          triggerGameOver('撞上夜蝠', '一只巡夜蝙蝠迎面掠过，滑行躲避或按 J 用飞镖击飞它！');
         } else if (ob.type === 'ridge') {
           triggerGameOver('碰触脊兽', '被屋脊琉璃吻兽绊住了脚步，起跳越过它！');
         } else {
@@ -1852,6 +2026,76 @@
     ctx.restore();
   }
 
+  function drawDartsAndLaunchedEnemies() {
+    // Spinning golden shuriken darts
+    for (const d of darts) {
+      ctx.save();
+      ctx.translate(d.x, d.y);
+      ctx.rotate(d.rot);
+
+      ctx.fillStyle = '#f8c852';
+      ctx.strokeStyle = '#fff5cc';
+      ctx.lineWidth = 1.2;
+
+      for (let k = 0; k < 4; k++) {
+        ctx.save();
+        ctx.rotate((k * Math.PI) / 2);
+        ctx.beginPath();
+        ctx.moveTo(0, -3.5);
+        ctx.lineTo(13, 0);
+        ctx.lineTo(0, 3.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.fillStyle = '#c9332b';
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Knocked-away cats & bats flying off screen
+    for (const le of launchedEnemies) {
+      ctx.save();
+      ctx.translate(le.x, le.y);
+      ctx.rotate(le.rot);
+      ctx.globalAlpha = Math.max(0, Math.min(1, le.life / 0.5));
+
+      if (le.type === 'cat') {
+        const bodyColor = le.variant === 'ginger' ? '#e68635' : '#242331';
+        ctx.fillStyle = bodyColor;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 15, 11, 0, 0, Math.PI * 2);
+        ctx.arc(-10, -8, 8.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ffe169';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-13, -10); ctx.lineTo(-9, -6);
+        ctx.moveTo(-9, -10); ctx.lineTo(-13, -6);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = '#2d1e42';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 8, 9, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#1f1530';
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(-22, -10);
+        ctx.lineTo(-6, 5);
+        ctx.lineTo(6, 5);
+        ctx.lineTo(22, -10);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
   function drawScarfWindTrail(px, py, poseKey, bobY) {
     const speedFactor = Math.min(1.5, speed / BASE_SPEED);
     const anchorX = px - (poseKey === 'duck' ? 12 : 14);
@@ -1894,11 +2138,16 @@
     let strideScaleX = 1;
     let strideScaleY = 1;
 
+    if (input.throwAnimTimer > 0) {
+      tilt += 0.07;
+      offsetX += 4;
+    }
+
     if (poseKey === 'run') {
       const swing = Math.sin(player.runCycle);
       const stepWave = Math.abs(swing);
       bobY += -stepWave * 7.4;
-      offsetX = Math.sin(player.runCycle * 2) * 2.8;
+      offsetX += Math.sin(player.runCycle * 2) * 2.8;
       tilt += 0.075 + Math.sin(player.runCycle * 2) * 0.05;
       strideScaleX = 0.955 + stepWave * 0.095;
       strideScaleY = 1.035 - stepWave * 0.065;
@@ -2012,6 +2261,19 @@
       }
       ctx.restore();
     }
+
+    for (const ft of floatingTexts) {
+      const alpha = Math.max(0, Math.min(1, ft.life / ft.maxLife));
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = '700 18px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+      ctx.fillText(ft.text, ft.x + 1, ft.y + 1);
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, ft.x, ft.y);
+      ctx.restore();
+    }
   }
 
   function render() {
@@ -2034,6 +2296,7 @@
       drawObstacle(ob);
     }
 
+    drawDartsAndLaunchedEnemies();
     drawHeroine();
     drawParticlesAndLeaves();
 
@@ -2066,6 +2329,10 @@
     } else if (code === 'ArrowDown' || code === 'KeyS') {
       e.preventDefault();
       triggerSlide(true);
+    } else if (code === 'KeyJ' || code === 'KeyF') {
+      e.preventDefault();
+      if (e.repeat) return;
+      triggerAttack();
     } else if (code === 'Enter') {
       if (gameState !== STATE.PLAYING) {
         e.preventDefault();
@@ -2098,6 +2365,7 @@
 
   bindHoldButton(btnJump, () => triggerJump(), null);
   bindHoldButton(btnSlide, () => triggerSlide(true), () => triggerSlide(false));
+  bindHoldButton(btnAttack, () => triggerAttack(), null);
 
   canvas.addEventListener('pointerdown', (e) => {
     if (gameState !== STATE.PLAYING) return;
