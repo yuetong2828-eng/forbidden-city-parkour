@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>紫禁飞檐 — 故宫屋顶跑酷</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="game-shell">
+    <canvas id="gameCanvas" aria-label="故宫屋顶跑酷游戏画布"></canvas>
+
+    <!-- Top HUD -->
+    <header class="hud" id="hud" aria-live="polite">
+      <div class="hud-left">
+        <div class="stat-card">
+          <span class="stat-label">得分</span>
+          <span class="stat-value" id="scoreValue">0</span>
+        </div>
+        <div class="stat-card stat-card--gold">
+          <span class="stat-label">最高记录</span>
+          <span class="stat-value" id="bestScoreValue">0</span>
+        </div>
+      </div>
+
+      <div class="hud-right">
+        <div class="controls-pill" id="controlsHint">
+          <span><kbd>Space</kbd> / <kbd>↑</kbd> / <kbd>W</kbd> 跳跃</span>
+          <span class="sep">·</span>
+          <span><kbd>↓</kbd> / <kbd>S</kbd> 弯腰滑行</span>
+        </div>
+        <button class="icon-btn" id="soundToggle" type="button" title="切换音效" aria-label="切换音效">
+          <span id="soundIcon">🔊</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Touch / Click Action Pad for mobile or mouse testing -->
+    <div class="touch-controls" id="touchControls">
+      <button class="touch-btn touch-btn--slide" id="btnSlide" type="button">弯腰 / 滑行 (↓)</button>
+      <button class="touch-btn touch-btn--jump" id="btnJump" type="button">跳跃 (Space)</button>
+    </div>
+
+    <!-- Start Screen Overlay -->
+    <section class="overlay overlay--visible" id="startOverlay" role="dialog" aria-modal="true">
+      <div class="panel">
+        <div class="panel-badge">北京故宫 · 夕照琉璃</div>
+        <h1 class="game-title">紫禁飞檐</h1>
+        <p class="game-subtitle">
+          化身灵巧的女探险者，系一抹红巾踏月疾行于金色琉璃瓦之上，飞跃重檐，灵巧躲避御猫、夜蝠与宫檐障碍。
+        </p>
+
+        <div class="guide-grid">
+          <div class="guide-item">
+            <div class="guide-key"><kbd>Space</kbd> / <kbd>↑</kbd> / <kbd>W</kbd></div>
+            <div class="guide-desc"><strong>跳跃</strong>：飞跃屋檐空隙、御猫与脊兽</div>
+          </div>
+          <div class="guide-item">
+            <div class="guide-key"><kbd>↓</kbd> / <kbd>S</kbd>（可长按）</div>
+            <div class="guide-desc"><strong>弯腰 / 滑行</strong>：压低身形穿过夜蝠与低悬宫梁</div>
+          </div>
+        </div>
+
+        <div class="panel-footer">
+          <div class="best-banner">
+            历史最高分：<strong id="startBestScore">0</strong>
+          </div>
+          <button class="primary-btn" id="startBtn" type="button">开始奔跑</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Game Over Overlay -->
+    <section class="overlay" id="gameOverOverlay" role="dialog" aria-modal="true">
+      <div class="panel panel--compact">
+        <div class="panel-badge panel-badge--alert" id="failReasonBadge">止步飞檐</div>
+        <h2 class="game-title game-title--sm">旅途暂歇</h2>
+        <p class="fail-reason" id="failReasonText">一不小心惊动了屋檐上的守夜者。</p>
+
+        <div class="score-summary">
+          <div class="summary-box">
+            <span class="summary-label">本次得分</span>
+            <span class="summary-number" id="finalScore">0</span>
+          </div>
+          <div class="summary-box summary-box--gold">
+            <span class="summary-label">最高记录 <span class="new-record hidden" id="newRecordTag">新纪录</span></span>
+            <span class="summary-number" id="finalBestScore">0</span>
+          </div>
+        </div>
+
+        <div class="panel-actions">
+          <button class="primary-btn" id="restartBtn" type="button">重新开始</button>
+          <p class="quick-tip">按 <kbd>Space</kbd> 或 <kbd>Enter</kbd> 快速重开</p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
