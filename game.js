@@ -40,51 +40,357 @@
   const MAX_SPEED = 620;
   const SPEED_ACCEL = 5.5; // px/s per second
 
-  // Web Audio sound synthesizer (zero external assets)
+  // Web Audio sound synthesizer: Guqin (古琴) & Bamboo Flute (笛子) Pentatonic BGM + Action SFX
   const SoundFX = {
     enabled: true,
     ctx: null,
-    ensure() {
-      if (!this.enabled) return null;
+    masterGain: null,
+    bgmGain: null,
+    sfxGain: null,
+    noiseBuffer: null,
+    bgmTimer: null,
+    bgmPlaying: false,
+    bgmStep: 0,
+    nextNoteTime: 0,
+
+    // D Major Pentatonic scale (宫商角徵羽: D, E, F#, A, B)
+    // Bamboo Flute (笛子) bright lyrical night-run melody (D5 - B5)
+    FLUTE_MELODY: [
+      587.33, null, 659.25, 739.99, 880.00, null, 739.99, 659.25,
+      587.33, 659.25, 880.00, null, 987.77, 880.00, 739.99, 659.25,
+      880.00, null, 987.77, 1174.66, 987.77, 880.00, 739.99, null,
+      659.25, 739.99, 880.00, 739.99, 659.25, 587.33, null, null
+    ],
+    // Guqin (古琴) resonant plucked accompaniment & harmonics (D3 - A4)
+    GUQIN_NOTES: {
+      0:  { freq: 146.83, slideFrom: 130.81, dur: 0.95 }, // D3 with classic upward slide (绰)
+      4:  { freq: 220.00, slideFrom: null,   dur: 0.80 }, // A3
+      8:  { freq: 196.00, slideFrom: 185.00, dur: 0.90 }, // G3
+      11: { freq: 440.00, slideFrom: null,   dur: 0.55 }, // A4 harmonic (泛音)
+      12: { freq: 146.83, slideFrom: null,   dur: 0.95 }, // D3
+      16: { freq: 220.00, slideFrom: 196.00, dur: 0.85 }, // A3
+      20: { freq: 293.66, slideFrom: null,   dur: 0.75 }, // D4
+      23: { freq: 587.33, slideFrom: null,   dur: 0.50 }, // D5 harmonic (泛音)
+      24: { freq: 220.00, slideFrom: null,   dur: 0.85 }, // A3
+      28: { freq: 146.83, slideFrom: 164.81, dur: 1.05 }  // D3 downward slide (注)
+    },
+
+    initContext() {
       if (!this.ctx) {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (AudioCtx) this.ctx = new AudioCtx();
+        if (!AudioCtx) return null;
+        this.ctx = new AudioCtx();
+
+        this.masterGain = this.ctx.createGain();
+        this.masterGain.gain.value = this.enabled ? 1 : 0;
+        this.masterGain.connect(this.ctx.destination);
+
+        this.bgmGain = this.ctx.createGain();
+        this.bgmGain.gain.value = 0.34;
+        this.bgmGain.connect(this.masterGain);
+
+        this.sfxGain = this.ctx.createGain();
+        this.sfxGain.gain.value = 0.65;
+        this.sfxGain.connect(this.masterGain);
+
+        // Pre-generate 1.0s white noise buffer for flute breath & tile slide friction
+        const len = Math.floor(this.ctx.sampleRate * 1.0);
+        const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+          data[i] = Math.random() * 2 - 1;
+        }
+        this.noiseBuffer = buf;
       }
-      if (this.ctx && this.ctx.state === 'suspended') {
+      if (this.ctx.state === 'suspended') {
         this.ctx.resume().catch(() => {});
       }
       return this.ctx;
     },
+
+    ensure() {
+      if (!this.enabled) return null;
+      const ac = this.initContext();
+      if (ac && this.masterGain) {
+        this.masterGain.gain.setTargetAtTime(1, ac.currentTime, 0.02);
+      }
+      return ac;
+    },
+
+    setMuted(muted) {
+      this.enabled = !muted;
+      if (this.ctx && this.masterGain) {
+        const now = this.ctx.currentTime;
+        this.masterGain.gain.setTargetAtTime(this.enabled ? 1 : 0, now, 0.025);
+      }
+      if (!this.enabled) {
+        this.stopBgm();
+      } else if (gameState === STATE.PLAYING) {
+        this.startBgm();
+      }
+    },
+
+    // Synthesize Bamboo Flute (笛子): expressive sine/triangle tone + vibrato + soft bamboo breath
+    scheduleFlute(freq, time, duration, volume) {
+      const ac = this.ctx;
+      const oscMain = ac.createOscillator();
+      const oscOver = ac.createOscillator();
+      const vibrato = ac.createOscillator();
+      const vibGain = ac.createGain();
+      const env = ac.createGain();
+      const filter = ac.createBiquadFilter();
+
+      oscMain.type = 'sine';
+      oscMain.frequency.setValueAtTime(freq * 0.985, time);
+      oscMain.frequency.exponentialRampToValueAtTime(freq, time + 0.045);
+
+      // Subtle second harmonic gives bamboo flute reed warmth
+      oscOver.type = 'triangle';
+      oscOver.frequency.setValueAtTime(freq * 2, time);
+      const overGain = ac.createGain();
+      overGain.gain.value = 0.09;
+
+      // Gentle vibrato (吟音)
+      vibrato.type = 'sine';
+      vibrato.frequency.setValueAtTime(5.4, time);
+      vibGain.gain.setValueAtTime(0, time);
+      vibGain.gain.linearRampToValueAtTime(freq * 0.011, time + duration * 0.45);
+
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(3200, time);
+
+      env.gain.setValueAtTime(0.0001, time);
+      env.gain.linearRampToValueAtTime(volume, time + 0.055);
+      env.gain.setValueAtTime(volume * 0.88, time + Math.max(0.06, duration - 0.07));
+      env.gain.exponentialRampToValueAtTime(0.0008, time + duration + 0.04);
+
+      vibrato.connect(vibGain);
+      vibGain.connect(oscMain.frequency);
+      vibGain.connect(oscOver.frequency);
+
+      oscMain.connect(filter);
+      oscOver.connect(overGain).connect(filter);
+      filter.connect(env).connect(this.bgmGain);
+
+      // Soft airy bamboo breath at note onset
+      if (this.noiseBuffer) {
+        const breath = ac.createBufferSource();
+        breath.buffer = this.noiseBuffer;
+        const bp = ac.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(freq * 1.5, time);
+        bp.Q.value = 4.0;
+        const bGain = ac.createGain();
+        bGain.gain.setValueAtTime(0.0001, time);
+        bGain.gain.linearRampToValueAtTime(volume * 0.14, time + 0.03);
+        bGain.gain.exponentialRampToValueAtTime(0.0005, time + Math.min(0.18, duration));
+        breath.connect(bp).connect(bGain).connect(this.bgmGain);
+        breath.start(time);
+        breath.stop(time + Math.min(0.2, duration));
+      }
+
+      oscMain.start(time);
+      oscOver.start(time);
+      vibrato.start(time);
+      oscMain.stop(time + duration + 0.05);
+      oscOver.stop(time + duration + 0.05);
+      vibrato.stop(time + duration + 0.05);
+    },
+
+    // Synthesize Guqin (古琴): warm silk-string pluck + sliding pitch bend + wooden body resonance
+    scheduleGuqin(noteObj, time, volume) {
+      const ac = this.ctx;
+      const { freq, slideFrom, dur } = noteObj;
+
+      const oscFund = ac.createOscillator();
+      const oscHarm = ac.createOscillator();
+      const filter = ac.createBiquadFilter();
+      const env = ac.createGain();
+
+      oscFund.type = 'triangle';
+      oscHarm.type = 'sine';
+
+      if (slideFrom) {
+        oscFund.frequency.setValueAtTime(slideFrom, time);
+        oscFund.frequency.exponentialRampToValueAtTime(freq, time + 0.16);
+        oscHarm.frequency.setValueAtTime(slideFrom * 2, time);
+        oscHarm.frequency.exponentialRampToValueAtTime(freq * 2, time + 0.16);
+      } else {
+        oscFund.frequency.setValueAtTime(freq, time);
+        oscHarm.frequency.setValueAtTime(freq * 2, time);
+      }
+
+      const harmGain = ac.createGain();
+      harmGain.gain.value = 0.28;
+
+      // Lowpass sweep mimics silk string damping over time
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(1900, time);
+      filter.frequency.exponentialRampToValueAtTime(420, time + dur);
+
+      env.gain.setValueAtTime(0.0001, time);
+      env.gain.linearRampToValueAtTime(volume, time + 0.012);
+      env.gain.exponentialRampToValueAtTime(0.0008, time + dur);
+
+      oscFund.connect(filter);
+      oscHarm.connect(harmGain).connect(filter);
+      filter.connect(env).connect(this.bgmGain);
+
+      oscFund.start(time);
+      oscHarm.start(time);
+      oscFund.stop(time + dur + 0.03);
+      oscHarm.stop(time + dur + 0.03);
+    },
+
+    schedulePercussion(step, time) {
+      const ac = this.ctx;
+      if (step % 8 === 0) {
+        // Gentle night-watch drum pulse on downbeat
+        const osc = ac.createOscillator();
+        const gain = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(108, time);
+        osc.frequency.exponentialRampToValueAtTime(46, time + 0.11);
+        gain.gain.setValueAtTime(0.09, time);
+        gain.gain.exponentialRampToValueAtTime(0.0008, time + 0.13);
+        osc.connect(gain).connect(this.bgmGain);
+        osc.start(time);
+        osc.stop(time + 0.14);
+      } else if (step % 4 === 2) {
+        // Subtle wooden clack (木鱼/梆子)
+        const osc = ac.createOscillator();
+        const gain = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(780, time);
+        osc.frequency.exponentialRampToValueAtTime(520, time + 0.035);
+        gain.gain.setValueAtTime(0.035, time);
+        gain.gain.exponentialRampToValueAtTime(0.0008, time + 0.04);
+        osc.connect(gain).connect(this.bgmGain);
+        osc.start(time);
+        osc.stop(time + 0.045);
+      }
+    },
+
+    tickBgm() {
+      if (!this.bgmPlaying || !this.enabled || !this.ctx) return;
+      const ac = this.ctx;
+      const stepDur = 0.22; // ~136 BPM brisk night-run tempo
+
+      if (this.nextNoteTime < ac.currentTime - 0.15) {
+        this.nextNoteTime = ac.currentTime + 0.03;
+      }
+
+      while (this.nextNoteTime < ac.currentTime + 0.18) {
+        const idx = this.bgmStep % this.FLUTE_MELODY.length;
+        const fluteNote = this.FLUTE_MELODY[idx];
+        const guqinNote = this.GUQIN_NOTES[idx];
+
+        if (fluteNote) {
+          // Extend duration slightly if next step is a rest
+          const nextIsRest = this.FLUTE_MELODY[(idx + 1) % this.FLUTE_MELODY.length] === null;
+          const noteDur = nextIsRest ? stepDur * 1.75 : stepDur * 0.92;
+          this.scheduleFlute(fluteNote, this.nextNoteTime, noteDur, 0.11);
+        }
+        if (guqinNote) {
+          this.scheduleGuqin(guqinNote, this.nextNoteTime, 0.22);
+        }
+        this.schedulePercussion(idx, this.nextNoteTime);
+
+        this.nextNoteTime += stepDur;
+        this.bgmStep = (this.bgmStep + 1) % this.FLUTE_MELODY.length;
+      }
+    },
+
+    startBgm() {
+      if (!this.enabled) return;
+      const ac = this.ensure();
+      if (!ac) return;
+      if (this.bgmPlaying) return;
+      this.bgmPlaying = true;
+      this.bgmStep = 0;
+      this.nextNoteTime = ac.currentTime + 0.04;
+      this.tickBgm();
+      this.bgmTimer = window.setInterval(() => this.tickBgm(), 75);
+    },
+
+    stopBgm() {
+      this.bgmPlaying = false;
+      if (this.bgmTimer !== null) {
+        clearInterval(this.bgmTimer);
+        this.bgmTimer = null;
+      }
+    },
+
     playJump() {
       const ac = this.ensure();
       if (!ac) return;
       const now = ac.currentTime;
+
+      // Crisp upward pentatonic leap tone
       const osc = ac.createOscillator();
       const gain = ac.createGain();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(240, now);
-      osc.frequency.exponentialRampToValueAtTime(520, now + 0.13);
-      gain.gain.setValueAtTime(0.13, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
-      osc.connect(gain).connect(ac.destination);
+      osc.frequency.setValueAtTime(293.66, now); // D4
+      osc.frequency.exponentialRampToValueAtTime(587.33, now + 0.12); // D5
+      gain.gain.setValueAtTime(0.18, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(gain).connect(this.sfxGain);
       osc.start(now);
-      osc.stop(now + 0.16);
+      osc.stop(now + 0.17);
+
+      // Light air whoosh
+      if (this.noiseBuffer) {
+        const noise = ac.createBufferSource();
+        noise.buffer = this.noiseBuffer;
+        const hp = ac.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.setValueAtTime(1400, now);
+        const nGain = ac.createGain();
+        nGain.gain.setValueAtTime(0.06, now);
+        nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+        noise.connect(hp).connect(nGain).connect(this.sfxGain);
+        noise.start(now);
+        noise.stop(now + 0.12);
+      }
     },
+
     playSlide() {
       const ac = this.ensure();
       if (!ac) return;
       const now = ac.currentTime;
+
+      // Tile & cloth slide friction sound (filtered noise sweep)
+      if (this.noiseBuffer) {
+        const noise = ac.createBufferSource();
+        noise.buffer = this.noiseBuffer;
+        const bp = ac.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.Q.setValueAtTime(2.1, now);
+        bp.frequency.setValueAtTime(2000, now);
+        bp.frequency.exponentialRampToValueAtTime(620, now + 0.25);
+
+        const nGain = ac.createGain();
+        nGain.gain.setValueAtTime(0.01, now);
+        nGain.gain.linearRampToValueAtTime(0.22, now + 0.03);
+        nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.27);
+        noise.connect(bp).connect(nGain).connect(this.sfxGain);
+        noise.start(now);
+        noise.stop(now + 0.28);
+      }
+
+      // Subtle low crouch body drop
       const osc = ac.createOscillator();
       const gain = ac.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(300, now);
-      osc.frequency.exponentialRampToValueAtTime(120, now + 0.12);
-      gain.gain.setValueAtTime(0.09, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-      osc.connect(gain).connect(ac.destination);
+      osc.frequency.setValueAtTime(185, now);
+      osc.frequency.exponentialRampToValueAtTime(82, now + 0.14);
+      gain.gain.setValueAtTime(0.11, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+      osc.connect(gain).connect(this.sfxGain);
       osc.start(now);
-      osc.stop(now + 0.15);
+      osc.stop(now + 0.16);
     },
+
     playLand() {
       const ac = this.ensure();
       if (!ac) return;
@@ -92,14 +398,15 @@
       const osc = ac.createOscillator();
       const gain = ac.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(135, now);
+      osc.frequency.setValueAtTime(140, now);
       osc.frequency.exponentialRampToValueAtTime(55, now + 0.07);
-      gain.gain.setValueAtTime(0.08, now);
+      gain.gain.setValueAtTime(0.11, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
-      osc.connect(gain).connect(ac.destination);
+      osc.connect(gain).connect(this.sfxGain);
       osc.start(now);
       osc.stop(now + 0.09);
     },
+
     playRoofBonus() {
       const ac = this.ensure();
       if (!ac) return;
@@ -107,28 +414,46 @@
       const osc = ac.createOscillator();
       const gain = ac.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(587.33, now); // D5 pentatonic chime
-      osc.frequency.setValueAtTime(783.99, now + 0.06); // G5
-      gain.gain.setValueAtTime(0.06, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-      osc.connect(gain).connect(ac.destination);
+      osc.frequency.setValueAtTime(880.0, now);
+      osc.frequency.setValueAtTime(1174.66, now + 0.055);
+      gain.gain.setValueAtTime(0.055, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      osc.connect(gain).connect(this.sfxGain);
       osc.start(now);
-      osc.stop(now + 0.23);
+      osc.stop(now + 0.19);
     },
+
     playHit() {
       const ac = this.ensure();
       if (!ac) return;
       const now = ac.currentTime;
-      const osc = ac.createOscillator();
-      const gain = ac.createGain();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(190, now);
-      osc.frequency.exponentialRampToValueAtTime(58, now + 0.28);
-      gain.gain.setValueAtTime(0.16, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
-      osc.connect(gain).connect(ac.destination);
-      osc.start(now);
-      osc.stop(now + 0.31);
+
+      // Impact thump
+      const osc1 = ac.createOscillator();
+      const filter = ac.createBiquadFilter();
+      const gain1 = ac.createGain();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(800, now);
+      osc1.type = 'sawtooth';
+      osc1.frequency.setValueAtTime(195, now);
+      osc1.frequency.exponentialRampToValueAtTime(48, now + 0.28);
+      gain1.gain.setValueAtTime(0.24, now);
+      gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.30);
+      osc1.connect(filter).connect(gain1).connect(this.sfxGain);
+      osc1.start(now);
+      osc1.stop(now + 0.31);
+
+      // Descending failure alert chime
+      const osc2 = ac.createOscillator();
+      const gain2 = ac.createGain();
+      osc2.type = 'triangle';
+      osc2.frequency.setValueAtTime(349.23, now + 0.03);
+      osc2.frequency.exponentialRampToValueAtTime(146.83, now + 0.36);
+      gain2.gain.setValueAtTime(0.16, now + 0.03);
+      gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+      osc2.connect(gain2).connect(this.sfxGain);
+      osc2.start(now + 0.03);
+      osc2.stop(now + 0.39);
     }
   };
 
@@ -381,19 +706,16 @@
     const srcCtx = cropped.getContext('2d', { willReadFrequently: true });
     const srcData = srcCtx.getImageData(0, 0, cw, ch).data;
 
-    // 1. Upper body (head, scarf, arms, sash, and tunic hem)
     const upper = makeCanvas();
     const uCtx = upper.getContext('2d');
     const uImg = uCtx.createImageData(cw, ch);
     const uData = uImg.data;
 
-    // 2. Back leg (left-lower region beneath tunic tail)
     const backLeg = makeCanvas();
     const bCtx = backLeg.getContext('2d');
     const bImg = bCtx.createImageData(cw, ch);
     const bData = bImg.data;
 
-    // 3. Front leg (right-lower region beneath red sash)
     const frontLeg = makeCanvas();
     const fCtx = frontLeg.getContext('2d');
     const fImg = fCtx.createImageData(cw, ch);
@@ -412,21 +734,18 @@
         const g = srcData[p + 1];
         const b = srcData[p + 2];
 
-        // Upper body cutoff: keep tunic tail on the left down to 0.625, cut right side under sash at 0.54
         const upperCut = x < splitX ? 0.625 : 0.545;
         if (ny <= upperCut + 0.015) {
           const fade = ny <= upperCut ? 1 : Math.max(0, 1 - (ny - upperCut) / 0.015);
           uData[p] = r; uData[p + 1] = g; uData[p + 2] = b; uData[p + 3] = Math.round(a * fade);
         }
 
-        // Back leg mask (lower-left region)
         if (nx <= 0.485 && ny >= 0.605) {
           const fadeY = ny >= 0.62 ? 1 : (ny - 0.605) / 0.015;
           const fadeX = nx <= 0.46 ? 1 : (0.485 - nx) / 0.025;
           bData[p] = r; bData[p + 1] = g; bData[p + 2] = b; bData[p + 3] = Math.round(a * fadeY * fadeX);
         }
 
-        // Front leg mask (lower-right region)
         if (nx >= 0.435 && ny >= 0.525) {
           const fadeY = ny >= 0.545 ? 1 : (ny - 0.525) / 0.02;
           const fadeX = nx >= 0.46 ? 1 : (nx - 0.435) / 0.025;
@@ -437,7 +756,6 @@
 
     uCtx.putImageData(uImg, 0, 0);
 
-    // Paint small dark-trouser hip extensions underneath the tunic seam so rotating legs never leave gaps
     bCtx.putImageData(bImg, 0, 0);
     bCtx.globalCompositeOperation = 'destination-over';
     bCtx.fillStyle = '#232838';
@@ -558,9 +876,7 @@
     }
   }
 
-  function initScarfAndHair() {
-    // Kept as a no-op helper for reset compatibility
-  }
+  function initScarfAndHair() {}
 
   function createRoof(x, y, width, isFirst = false) {
     roofCount += 1;
@@ -585,7 +901,6 @@
   }
 
   function spawnObstaclesForRoof(roof) {
-    // Keep safe landing and takeoff buffers on each roof
     const safeStart = 165;
     const safeEnd = 145;
     const usable = roof.w - safeStart - safeEnd;
@@ -637,11 +952,10 @@
           phase: Math.random() * Math.PI * 2
         });
       } else {
-        // Low architectural palace beam / suspended lantern lintel
         obstacles.push({
           type: 'beam',
           x: cursor,
-          y: roof.y - 56, // Bottom edge sits 56px above roof (duck hitbox is ~42px)
+          y: roof.y - 56,
           w: 72,
           h: 92,
           phase: Math.random() * Math.PI * 2
@@ -656,16 +970,14 @@
     const prev = roofs[roofs.length - 1];
     const prevRight = prev.x + prev.w;
 
-    // Height variation within safe jump envelope
     const minY = 355;
     const maxY = 495;
-    const maxStepUp = 66; // Jump apex is ~127px
+    const maxStepUp = 66;
     const maxStepDown = 105;
 
     let nextY = prev.y + (Math.random() * (maxStepDown + maxStepUp) - maxStepUp);
     nextY = Math.max(minY, Math.min(maxY, Math.round(nextY)));
 
-    // Compute exact flight time to nextY under current speed to guarantee jumpability
     const dy = nextY - prev.y;
     const disc = Math.max(0, JUMP_VEL * JUMP_VEL + 2 * GRAVITY * dy);
     const flightTime = (-JUMP_VEL + Math.sqrt(disc)) / GRAVITY;
@@ -695,7 +1007,6 @@
 
     const startRoof = createRoof(-60, 445, 1180, true);
     roofs.push(startRoof);
-    // Add one gentle early cat near the end of first roof so player gets immediate feedback
     obstacles.push({
       type: 'cat',
       x: 780,
@@ -731,17 +1042,21 @@
   }
 
   function startGame() {
-    SoundFX.ensure();
     resetWorld();
     gameState = STATE.PLAYING;
     startOverlay.classList.remove('overlay--visible');
     gameOverOverlay.classList.remove('overlay--visible');
+    if (SoundFX.enabled) {
+      SoundFX.ensure();
+      SoundFX.startBgm();
+    }
   }
 
   function triggerGameOver(badge, reasonText) {
     if (gameState === STATE.GAMEOVER) return;
     gameState = STATE.GAMEOVER;
     shakeTimer = 0.28;
+    SoundFX.stopBgm();
     SoundFX.playHit();
 
     const isNewRecord = score > bestScore;
@@ -823,7 +1138,6 @@
   }
 
   function spawnRunStepDust() {
-    // Rhythmic golden tile dust & subtle wind streak on every footstep
     for (let i = 0; i < 3; i++) {
       particles.push({
         x: player.x - 10 + (Math.random() - 0.5) * 10,
@@ -852,7 +1166,6 @@
   }
 
   function updateScarfAndHair() {
-    // Sprite pose tracking and transition squash-stretch
     const nextPose = player.sliding ? 'duck' : (!player.grounded ? 'jump' : 'run');
     if (nextPose !== player.pose) {
       if (player.pose === 'duck' && nextPose === 'run') {
@@ -864,70 +1177,32 @@
   }
 
   function getPlayerHitbox() {
-    // Forgiving hitbox sized to the active sprite pose
     if (player.sliding) {
       const w = player.slideW;
       const h = player.slideH;
-      return {
-        x: player.x - w * 0.48,
-        y: player.y - h - 2,
-        w,
-        h
-      };
+      return { x: player.x - w * 0.48, y: player.y - h - 2, w, h };
     }
     if (!player.grounded) {
       const w = player.jumpW;
       const h = player.jumpH;
-      return {
-        x: player.x - w * 0.48,
-        y: player.y - h - 6,
-        w,
-        h
-      };
+      return { x: player.x - w * 0.48, y: player.y - h - 6, w, h };
     }
     const w = player.standW;
     const h = player.standH;
-    return {
-      x: player.x - w * 0.48,
-      y: player.y - h - 3,
-      w,
-      h
-    };
+    return { x: player.x - w * 0.48, y: player.y - h - 3, w, h };
   }
 
   function getObstacleHitbox(ob) {
-    // Forgiving obstacle hitboxes (~22% tighter than visual silhouette)
     if (ob.type === 'cat') {
-      return {
-        x: ob.x - 13,
-        y: ob.y - 22,
-        w: 26,
-        h: 21
-      };
+      return { x: ob.x - 13, y: ob.y - 22, w: 26, h: 21 };
     }
     if (ob.type === 'ridge') {
-      return {
-        x: ob.x - 12,
-        y: ob.y - 29,
-        w: 24,
-        h: 28
-      };
+      return { x: ob.x - 12, y: ob.y - 29, w: 24, h: 28 };
     }
     if (ob.type === 'bat') {
-      return {
-        x: ob.x - 16,
-        y: ob.y - 11,
-        w: 32,
-        h: 20
-      };
+      return { x: ob.x - 16, y: ob.y - 11, w: 32, h: 20 };
     }
-    // beam
-    return {
-      x: ob.x - 24,
-      y: ob.y - ob.h,
-      w: 48,
-      h: ob.h - 2
-    };
+    return { x: ob.x - 24, y: ob.y - ob.h, w: 48, h: ob.h - 2 };
   }
 
   function rectsOverlap(a, b) {
@@ -943,7 +1218,6 @@
     elapsed += dt;
     if (shakeTimer > 0) shakeTimer = Math.max(0, shakeTimer - dt);
 
-    // Update ambient clouds & leaves even on ready screen
     for (const c of clouds) {
       c.x -= (gameState === STATE.PLAYING ? speed : 90) * c.speedFactor * dt;
       if (c.x + c.w < -80) {
@@ -961,7 +1235,6 @@
       }
     }
 
-    // Update particles
     for (let i = particles.length - 1; i >= 0; i--) {
       const p = particles[i];
       p.life -= dt;
@@ -988,12 +1261,10 @@
       return;
     }
 
-    // Smooth speed progression
     speed = Math.min(MAX_SPEED, speed + SPEED_ACCEL * dt);
     const dx = speed * dt;
     distancePx += dx;
 
-    // Move roofs & obstacles
     for (const r of roofs) {
       r.x -= dx;
     }
@@ -1004,7 +1275,6 @@
       }
     }
 
-    // Recycle off-screen roofs and obstacles
     while (roofs.length && roofs[0].x + roofs[0].w < -260) {
       roofs.shift();
     }
@@ -1015,7 +1285,6 @@
       generateNextRoof();
     }
 
-    // Check jump buffer & coyote timer
     if (input.jumpBuffer > 0) input.jumpBuffer -= dt;
     if (player.grounded) {
       player.coyoteTimer = COYOTE_TIME;
@@ -1023,12 +1292,10 @@
       player.coyoteTimer -= dt;
     }
 
-    // Handle buffered jump
     if (input.jumpBuffer > 0 && player.coyoteTimer > 0) {
       executeJump();
     }
 
-    // Slide state management
     if (player.sliding) {
       player.slideTimer -= dt;
       if (player.grounded && Math.random() < 0.45) {
@@ -1048,12 +1315,10 @@
       }
     }
 
-    // Vertical physics
     const prevY = player.y;
     player.vy += GRAVITY * dt;
     player.y += player.vy * dt;
 
-    // Roof collision (one-way platform top with forgiving horizontal foot overlap)
     let landedRoof = null;
     const footLeft = player.x - 12;
     const footRight = player.x + 12;
@@ -1095,7 +1360,6 @@
       player.grounded = false;
     }
 
-    // Spring-damped elastic squash, stretch & landing crouch recovery
     const springK = 260;
     const springDamp = 17;
     player.squashVelX += ((1 - player.squashX) * springK - player.squashVelX * springDamp) * dt;
@@ -1107,7 +1371,6 @@
     player.landDipY += player.landDipVel * dt;
     player.landTilt += (0 - player.landTilt) * Math.min(1, dt * 13);
 
-    // Run cycle animation & footstep dust triggers
     if (player.grounded && !player.sliding) {
       const prevCycle = player.runCycle;
       player.runCycle += dt * (speed / 28);
@@ -1118,7 +1381,6 @@
 
     updateScarfAndHair(dt);
 
-    // Update score
     score = Math.floor(distancePx / 12) + bonusScore;
     if (score > bestScore) {
       bestScore = score;
@@ -1126,13 +1388,11 @@
     scoreValueEl.textContent = String(score);
     bestScoreValueEl.textContent = String(bestScore);
 
-    // Check pitfall
     if (player.y - 40 > WORLD_H + 30) {
       triggerGameOver('踏空跌落', '屋檐间距微险，下次起跳再果断些！');
       return;
     }
 
-    // Check obstacle collisions
     const pBox = getPlayerHitbox();
     for (const ob of obstacles) {
       if (Math.abs(ob.x - player.x) > 95) continue;
@@ -1164,7 +1424,6 @@
     ctx.fillStyle = skyGrad;
     ctx.fillRect(0, 0, worldW, WORLD_H);
 
-    // Stars in upper night-twilight sky
     for (const s of stars) {
       const alpha = 0.35 + 0.55 * Math.sin(elapsed * s.speed + s.phase);
       ctx.fillStyle = `rgba(255, 245, 220, ${alpha.toFixed(3)})`;
@@ -1173,7 +1432,6 @@
       ctx.fill();
     }
 
-    // Setting Sun / Twilight Glow
     const sunX = worldW * 0.72;
     const sunY = WORLD_H * 0.56;
     const halo = ctx.createRadialGradient(sunX, sunY, 18, sunX, sunY, 210);
@@ -1191,7 +1449,6 @@
     ctx.arc(sunX, sunY, 46, 0, Math.PI * 2);
     ctx.fill();
 
-    // Crescent moon high in upper left twilight
     const moonX = worldW * 0.18;
     const moonY = 92;
     ctx.save();
@@ -1206,7 +1463,6 @@
     ctx.fill();
     ctx.restore();
 
-    // Sunset clouds
     for (const c of clouds) {
       ctx.save();
       ctx.fillStyle = `rgba(255, 198, 138, ${c.alpha})`;
@@ -1223,10 +1479,8 @@
     ctx.save();
     ctx.fillStyle = color;
 
-    // Main hall body
     ctx.fillRect(x + w * 0.12, baseY - h * 0.52, w * 0.76, h * 0.52);
 
-    // Lower eave
     ctx.beginPath();
     ctx.moveTo(x - 10, baseY - h * 0.48);
     ctx.quadraticCurveTo(x + w * 0.15, baseY - h * 0.56, x + w * 0.5, baseY - h * 0.68);
@@ -1236,7 +1490,6 @@
     ctx.closePath();
     ctx.fill();
 
-    // Upper tier (double-eave imperial hall / corner tower)
     const upperW = isTower ? w * 0.54 : w * 0.64;
     const upperX = x + (w - upperW) * 0.5;
     ctx.fillRect(upperX + upperW * 0.12, baseY - h * 0.78, upperW * 0.76, h * 0.2);
@@ -1250,12 +1503,10 @@
     ctx.closePath();
     ctx.fill();
 
-    // Finial / Spire for corner tower
     if (isTower) {
       ctx.fillRect(x + w * 0.5 - 2, baseY - h - 18, 4, 18);
     }
 
-    // Subtle golden sunset rim along upper ridge
     if (roofAccent) {
       ctx.strokeStyle = roofAccent;
       ctx.lineWidth = 1.6;
@@ -1270,7 +1521,6 @@
   }
 
   function drawParallaxLayers() {
-    // Far Layer: Distant hills + Forbidden City halls (0.09x)
     const farPeriod = 920;
     const farShift = ((distancePx * 0.09) % farPeriod + farPeriod) % farPeriod;
 
@@ -1291,7 +1541,6 @@
       drawPalaceSilhouette(base + 640, 485, 220, 130, '#461d3a', 'rgba(247, 178, 92, 0.28)', false);
     }
 
-    // Atmospheric warm mist between far and mid
     const mist = ctx.createLinearGradient(0, 410, 0, WORLD_H);
     mist.addColorStop(0, 'rgba(235, 134, 78, 0)');
     mist.addColorStop(0.6, 'rgba(217, 102, 66, 0.22)');
@@ -1299,19 +1548,15 @@
     ctx.fillStyle = mist;
     ctx.fillRect(0, 410, worldW, WORLD_H - 410);
 
-    // Mid Layer: Palace walls, glazed mid roofs & warm lit windows (0.28x)
     const midPeriod = 760;
     const midShift = ((distancePx * 0.28) % midPeriod + midPeriod) % midPeriod;
     for (let base = -midShift - midPeriod; base < worldW + midPeriod; base += midPeriod) {
-      // Midground crimson palace wall
       ctx.fillStyle = '#531826';
       ctx.fillRect(base, 515, midPeriod, WORLD_H - 515);
 
-      // Midground palace building
       drawPalaceSilhouette(base + 110, 535, 230, 125, '#331223', 'rgba(245, 190, 90, 0.45)', false);
       drawPalaceSilhouette(base + 440, 530, 185, 145, '#2d1020', 'rgba(245, 190, 90, 0.5)', true);
 
-      // Tiny warm lantern glows on midground eaves
       for (const lx of [base + 145, base + 305, base + 475, base + 590]) {
         const g = ctx.createRadialGradient(lx, 495, 1, lx, 495, 22);
         g.addColorStop(0, 'rgba(255, 200, 95, 0.78)');
@@ -1332,7 +1577,6 @@
 
     ctx.save();
 
-    // Palace wall & dark pillars under the eaves
     const wallGrad = ctx.createLinearGradient(0, y, 0, WORLD_H);
     wallGrad.addColorStop(0, '#5e161d');
     wallGrad.addColorStop(0.25, '#7a1c22');
@@ -1340,20 +1584,17 @@
     ctx.fillStyle = wallGrad;
     ctx.fillRect(x + 14, y + 24, w - 28, h);
 
-    // Vermilion structural columns
     ctx.fillStyle = '#420d14';
     const colSpacing = 140;
     for (let cx = x + 48; cx < x + w - 45; cx += colSpacing) {
       ctx.fillRect(cx - 7, y + 32, 14, h);
     }
 
-    // Carved wooden dougong / crimson fascia beam beneath eaves
     ctx.fillStyle = '#8b1e23';
     ctx.fillRect(x + 6, y + 18, w - 12, 16);
     ctx.fillStyle = '#c88c32';
     ctx.fillRect(x + 8, y + 20, w - 16, 3);
 
-    // Dougong bracket teeth
     ctx.fillStyle = '#3b151a';
     for (let bx = x + 22; bx < x + w - 28; bx += 36) {
       ctx.fillRect(bx, y + 24, 16, 9);
@@ -1362,15 +1603,12 @@
       ctx.fillStyle = '#3b151a';
     }
 
-    // Golden Glazed Tile Roof (黄琉璃瓦屋檐)
-    // Main roof slope deck
     const roofGrad = ctx.createLinearGradient(0, y - 6, 0, y + 22);
     roofGrad.addColorStop(0, '#fce082');
     roofGrad.addColorStop(0.35, '#e29e24');
     roofGrad.addColorStop(1, '#9e5c0a');
     ctx.fillStyle = roofGrad;
 
-    // Upturned flying eaves (飞檐) at left and right ends
     ctx.beginPath();
     ctx.moveTo(x - 16, y - 8);
     ctx.quadraticCurveTo(x + 8, y + 2, x + 28, y);
@@ -1383,7 +1621,6 @@
     ctx.closePath();
     ctx.fill();
 
-    // Bright top glaze highlight line (where player runs)
     ctx.strokeStyle = '#fff0a8';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
@@ -1393,7 +1630,6 @@
     ctx.quadraticCurveTo(x + w - 8, y + 2, x + w + 14, y - 7);
     ctx.stroke();
 
-    // Cylindrical glazed tile ribs along the roof
     ctx.strokeStyle = 'rgba(130, 68, 6, 0.48)';
     ctx.lineWidth = 2;
     for (let tx = x + 22; tx < x + w - 20; tx += 18) {
@@ -1403,20 +1639,17 @@
       ctx.stroke();
     }
 
-    // Small decorative corner finial on left & right flying eaves
     ctx.fillStyle = '#f5c249';
     ctx.beginPath();
     ctx.arc(x - 14, y - 10, 4, 0, Math.PI * 2);
     ctx.arc(x + w + 14, y - 10, 4, 0, Math.PI * 2);
     ctx.fill();
 
-    // Hanging glowing red palace lanterns under eaves
     for (const l of r.lanterns) {
       const lx = x + l.offsetX;
       const sway = Math.sin(elapsed * 2.4 + l.phase) * 3;
       const ly = y + 48;
 
-      // Glow
       const glow = ctx.createRadialGradient(lx + sway, ly, 2, lx + sway, ly, 38);
       glow.addColorStop(0, 'rgba(255, 190, 90, 0.48)');
       glow.addColorStop(1, 'rgba(255, 80, 30, 0)');
@@ -1425,7 +1658,6 @@
       ctx.arc(lx + sway, ly, 38, 0, Math.PI * 2);
       ctx.fill();
 
-      // Cord
       ctx.strokeStyle = '#d49a35';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -1433,7 +1665,6 @@
       ctx.lineTo(lx + sway, ly - 10);
       ctx.stroke();
 
-      // Lantern body
       ctx.fillStyle = '#d93026';
       ctx.beginPath();
       ctx.ellipse(lx + sway, ly, 10, 12, 0, 0, Math.PI * 2);
@@ -1441,7 +1672,6 @@
       ctx.fillStyle = '#f8c352';
       ctx.fillRect(lx + sway - 5, ly - 13, 10, 3);
       ctx.fillRect(lx + sway - 5, ly + 10, 10, 3);
-      // Tassel
       ctx.strokeStyle = '#e8443a';
       ctx.beginPath();
       ctx.moveTo(lx + sway, ly + 13);
@@ -1462,13 +1692,11 @@
       const bodyColor = isGinger ? '#e68635' : '#242331';
       const accentColor = isGinger ? '#f9cb87' : '#f2ede4';
 
-      // Subtle shadow on tiles
       ctx.fillStyle = 'rgba(0,0,0,0.3)';
       ctx.beginPath();
       ctx.ellipse(x, y - 1, 18, 4, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // Curled tail
       ctx.strokeStyle = bodyColor;
       ctx.lineWidth = 5;
       ctx.lineCap = 'round';
@@ -1477,25 +1705,21 @@
       ctx.quadraticCurveTo(x + 25, y - 18 + tailWag, x + 19, y - 28 + tailWag);
       ctx.stroke();
 
-      // Sitting cat body
       ctx.fillStyle = bodyColor;
       ctx.beginPath();
       ctx.ellipse(x + 2, y - 12, 14, 11, -0.1, 0, Math.PI * 2);
       ctx.fill();
 
-      // Chest patch
       ctx.fillStyle = accentColor;
       ctx.beginPath();
       ctx.ellipse(x - 6, y - 10, 5, 7, 0.1, 0, Math.PI * 2);
       ctx.fill();
 
-      // Head
       ctx.fillStyle = bodyColor;
       ctx.beginPath();
       ctx.arc(x - 8, y - 22, 9.5, 0, Math.PI * 2);
       ctx.fill();
 
-      // Ears
       ctx.beginPath();
       ctx.moveTo(x - 15, y - 27);
       ctx.lineTo(x - 14, y - 37);
@@ -1505,14 +1729,12 @@
       ctx.lineTo(x - 1, y - 27);
       ctx.fill();
 
-      // Glowing amber/jade eyes facing runner
       ctx.fillStyle = '#ffe169';
       ctx.beginPath();
       ctx.arc(x - 12, y - 22, 1.8, 0, Math.PI * 2);
       ctx.arc(x - 6, y - 22, 1.8, 0, Math.PI * 2);
       ctx.fill();
 
-      // Tiny red imperial collar bell
       ctx.fillStyle = '#d9382e';
       ctx.fillRect(x - 14, y - 15, 11, 2.5);
       ctx.fillStyle = '#f8d25c';
@@ -1520,19 +1742,16 @@
       ctx.arc(x - 11, y - 12.5, 2.2, 0, Math.PI * 2);
       ctx.fill();
     } else if (ob.type === 'ridge') {
-      // Ornate glazed roof beast / ridge ornament
       const x = ob.x;
       const y = ob.y;
 
-      // Pedestal
       ctx.fillStyle = '#a85d10';
       ctx.fillRect(x - 18, y - 8, 36, 8);
       ctx.fillStyle = '#f2b841';
       ctx.fillRect(x - 16, y - 11, 32, 4);
 
-      // Stylized Chiwen / Imperial roof beast silhouette
       const beastGrad = ctx.createLinearGradient(x - 15, y - 40, x + 15, y - 8);
-      beastGrad.addColorStop(0, '#44b89d'); // turquoise-gold glaze accent
+      beastGrad.addColorStop(0, '#44b89d');
       beastGrad.addColorStop(0.5, '#f0b84b');
       beastGrad.addColorStop(1, '#b66914');
       ctx.fillStyle = beastGrad;
@@ -1550,7 +1769,6 @@
       ctx.lineWidth = 1.4;
       ctx.stroke();
 
-      // Beast eye
       ctx.fillStyle = '#fff5d4';
       ctx.beginPath();
       ctx.arc(x - 7, y - 28, 2, 0, Math.PI * 2);
@@ -1560,7 +1778,6 @@
       const y = ob.y;
       const flap = Math.sin(elapsed * 18 + ob.phase) * 11;
 
-      // Subtle violet danger aura for readability against twilight sky
       const aura = ctx.createRadialGradient(x, y, 4, x, y, 30);
       aura.addColorStop(0, 'rgba(180, 95, 255, 0.25)');
       aura.addColorStop(1, 'rgba(180, 95, 255, 0)');
@@ -1569,7 +1786,6 @@
       ctx.arc(x, y, 30, 0, Math.PI * 2);
       ctx.fill();
 
-      // Wings
       ctx.fillStyle = '#1f1530';
       ctx.strokeStyle = '#7b52ab';
       ctx.lineWidth = 1.3;
@@ -1584,7 +1800,6 @@
       ctx.fill();
       ctx.stroke();
 
-      // Body & ears
       ctx.fillStyle = '#2d1e42';
       ctx.beginPath();
       ctx.ellipse(x, y + 1, 7, 8, 0, 0, Math.PI * 2);
@@ -1598,40 +1813,33 @@
       ctx.lineTo(x + 5, y - 5);
       ctx.fill();
 
-      // Glowing eyes
       ctx.fillStyle = '#ff6b57';
       ctx.beginPath();
       ctx.arc(x - 2.5, y - 1, 1.5, 0, Math.PI * 2);
       ctx.arc(x + 2.5, y - 1, 1.5, 0, Math.PI * 2);
       ctx.fill();
     } else if (ob.type === 'beam') {
-      // Low overhanging palace eave / carved beam (crouch under!)
       const x = ob.x;
       const bottomY = ob.y;
       const topY = bottomY - ob.h;
 
-      // Support pillar behind/far-side subtly anchored above
       ctx.fillStyle = '#4a121b';
       ctx.fillRect(x - 28, topY - 40, 56, ob.h + 40);
 
-      // Crimson lacquered crossbeam
       const beamGrad = ctx.createLinearGradient(0, bottomY - 36, 0, bottomY);
       beamGrad.addColorStop(0, '#9c1e24');
       beamGrad.addColorStop(1, '#5c1016');
       ctx.fillStyle = beamGrad;
       ctx.fillRect(x - 34, bottomY - 34, 68, 34);
 
-      // Gold ornamental trim along bottom edge (signals clear clearance boundary)
       ctx.fillStyle = '#f2be4b';
       ctx.fillRect(x - 35, bottomY - 5, 70, 5);
       ctx.fillRect(x - 35, bottomY - 34, 70, 3);
 
-      // Decorative cloud-scroll motif
       ctx.strokeStyle = 'rgba(248, 210, 118, 0.72)';
       ctx.lineWidth = 1.6;
       ctx.strokeRect(x - 26, bottomY - 26, 52, 16);
 
-      // Little overhanging tile eaves on top of beam
       ctx.fillStyle = '#d99522';
       ctx.beginPath();
       ctx.moveTo(x - 40, topY + 26);
@@ -1645,7 +1853,6 @@
   }
 
   function drawScarfWindTrail(px, py, poseKey, bobY) {
-    // Dynamic crimson silk flutter ribbons streaming behind the sprite's scarf
     const speedFactor = Math.min(1.5, speed / BASE_SPEED);
     const anchorX = px - (poseKey === 'duck' ? 12 : 14);
     const anchorY = py + bobY - (poseKey === 'duck' ? 35 : poseKey === 'jump' ? 66 : 62);
@@ -1681,7 +1888,6 @@
     const poseKey = player.sliding ? 'duck' : (!player.grounded ? 'jump' : 'run');
     const sprite = sprites[poseKey];
 
-    // Kinetic micro-animations layered onto the sprites
     let offsetX = 0;
     let bobY = player.landDipY;
     let tilt = player.landTilt;
@@ -1690,11 +1896,10 @@
 
     if (poseKey === 'run') {
       const swing = Math.sin(player.runCycle);
-      const stepWave = Math.abs(swing); // 0 at foot crossover/plant, 1 at full stride extension
+      const stepWave = Math.abs(swing);
       bobY += -stepWave * 7.4;
       offsetX = Math.sin(player.runCycle * 2) * 2.8;
       tilt += 0.075 + Math.sin(player.runCycle * 2) * 0.05;
-      // Horizontal stride stretch when legs extend, vertical push when crossing
       strideScaleX = 0.955 + stepWave * 0.095;
       strideScaleY = 1.035 - stepWave * 0.065;
     } else if (poseKey === 'jump') {
@@ -1703,7 +1908,6 @@
       tilt += -0.03;
     }
 
-    // Ground shadow synced to vertical height & stride bounce
     if (player.currentRoof && px > player.currentRoof.x && px < player.currentRoof.x + player.currentRoof.w) {
       const distFromRoof = Math.max(0, player.currentRoof.y - (py + bobY));
       if (distFromRoof < 155) {
@@ -1716,7 +1920,6 @@
       }
     }
 
-    // Trailing dynamic crimson scarf ribbons
     drawScarfWindTrail(px + offsetX, py, poseKey, bobY);
 
     ctx.translate(px + offsetX, py + bobY);
@@ -1725,12 +1928,11 @@
 
     if (sprite) {
       const drawX = -sprite.drawW * sprite.anchorRatioX;
-      const drawY = -sprite.drawH + 3; // slight 3px grounding overlap onto roof ridge
+      const drawY = -sprite.drawH + 3;
 
       if (poseKey === 'run' && sprite.parts) {
         const parts = sprite.parts;
         const swing = Math.sin(player.runCycle);
-        // Alternating leg swing angles (back & front legs cross and extend dynamically)
         const frontAngle = 0.16 + swing * 0.28;
         const backAngle = -0.16 - swing * 0.30;
         const frontLift = -Math.max(0, -swing) * 3.5;
@@ -1741,27 +1943,23 @@
         const hipFX = drawX + sprite.drawW * parts.hipFrontXRatio;
         const hipFY = drawY + sprite.drawH * parts.hipFrontYRatio;
 
-        // 1. Back leg swinging beneath tunic tail
         ctx.save();
         ctx.translate(hipBX, hipBY + backLift);
         ctx.rotate(backAngle);
         ctx.drawImage(parts.backLeg, -sprite.drawW * parts.hipBackXRatio, -sprite.drawH * parts.hipBackYRatio, sprite.drawW, sprite.drawH);
         ctx.restore();
 
-        // 2. Hip trouser bridge so no gap opens at max stride
         ctx.fillStyle = '#232838';
         ctx.beginPath();
         ctx.ellipse((hipBX + hipFX) * 0.5, (hipBY + hipFY) * 0.5, sprite.drawW * 0.11, sprite.drawH * 0.055, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        // 3. Front leg swinging beneath waist sash
         ctx.save();
         ctx.translate(hipFX, hipFY + frontLift);
         ctx.rotate(frontAngle);
         ctx.drawImage(parts.frontLeg, -sprite.drawW * parts.hipFrontXRatio, -sprite.drawH * parts.hipFrontYRatio, sprite.drawW, sprite.drawH);
         ctx.restore();
 
-        // 4. Upper torso, arms & scarf with subtle independent secondary pump
         ctx.save();
         ctx.translate(0, -Math.abs(Math.cos(player.runCycle)) * 1.4);
         ctx.rotate(Math.sin(player.runCycle * 2) * 0.025);
@@ -1771,7 +1969,6 @@
         ctx.drawImage(sprite.canvas, drawX, drawY, sprite.drawW, sprite.drawH);
       }
     } else {
-      // Brief placeholder while images decode on startup
       ctx.fillStyle = '#1f2437';
       ctx.beginPath();
       ctx.roundRect(-14, -72, 28, 70, 8);
@@ -1847,7 +2044,7 @@
     if (!lastTime) lastTime = timestamp;
     const rawDt = (timestamp - lastTime) / 1000;
     lastTime = timestamp;
-    const dt = Math.min(rawDt, 0.05); // Cap delta for tab-switch safety
+    const dt = Math.min(rawDt, 0.05);
 
     update(dt);
     render();
@@ -1883,7 +2080,6 @@
     }
   });
 
-  // On-screen button & touch support
   const bindHoldButton = (el, onDown, onUp) => {
     el.addEventListener('pointerdown', (e) => {
       e.preventDefault();
@@ -1903,7 +2099,6 @@
   bindHoldButton(btnJump, () => triggerJump(), null);
   bindHoldButton(btnSlide, () => triggerSlide(true), () => triggerSlide(false));
 
-  // Direct canvas click/tap support (left third = slide, right two-thirds = jump)
   canvas.addEventListener('pointerdown', (e) => {
     if (gameState !== STATE.PLAYING) return;
     const rect = canvas.getBoundingClientRect();
@@ -1923,9 +2118,21 @@
   restartBtn.addEventListener('click', startGame);
 
   soundToggleBtn.addEventListener('click', () => {
-    SoundFX.enabled = !SoundFX.enabled;
+    const nextMuted = SoundFX.enabled;
+    SoundFX.setMuted(nextMuted);
     soundIcon.textContent = SoundFX.enabled ? '🔊' : '🔇';
+    soundToggleBtn.classList.toggle('is-muted', !SoundFX.enabled);
     if (SoundFX.enabled) SoundFX.ensure();
+    soundToggleBtn.blur();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!SoundFX.ctx) return;
+    if (document.hidden) {
+      SoundFX.ctx.suspend().catch(() => {});
+    } else if (SoundFX.enabled && gameState === STATE.PLAYING) {
+      SoundFX.ctx.resume().catch(() => {});
+    }
   });
 
   window.addEventListener('resize', resize);
