@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>紫禁飞檐 — 故宫屋顶跑酷</title>
+  <title>紫禁飞檐 — 暗夜秘卷</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -29,11 +29,12 @@
           <span class="sep">·</span>
           <span><kbd>↓</kbd> / <kbd>S</kbd> 弯腰滑行</span>
         </div>
-        <button class="icon-btn" id="soundToggle" type="button" title="切换音效" aria-label="切换音效">
-          <span id="soundIcon">🔊</span>
-        </button>
       </div>
     </header>
+
+    <button class="icon-btn sound-fab" id="soundToggle" type="button" title="开启 / 静音背景音乐与音效" aria-label="开启或静音">
+      <span id="soundIcon">🔊</span>
+    </button>
 
     <!-- Touch / Click Action Pad for mobile or mouse testing -->
     <div class="touch-controls" id="touchControls">
@@ -44,10 +45,10 @@
     <!-- Start Screen Overlay -->
     <section class="overlay overlay--visible" id="startOverlay" role="dialog" aria-modal="true">
       <div class="panel">
-        <div class="panel-badge">北京故宫 · 夕照琉璃</div>
+        <div class="panel-badge">北京故宫 · 暗夜秘卷</div>
         <h1 class="game-title">紫禁飞檐</h1>
         <p class="game-subtitle">
-          化身灵巧的女探险者，系一抹红巾踏月疾行于金色琉璃瓦之上，飞跃重檐，灵巧躲避御猫、夜蝠与宫檐障碍。
+          传闻子夜时分，故宫屋脊之上藏有失落的皇城秘宝。受邀而来的少年探险家<strong>刘邦舒</strong>已整装待发——纵身跃过悬空飞檐，俯身掠过低垂宫梁，冲破御猫与夜蝠的防线，开启属于你的屋顶极速狂奔！
         </p>
 
         <div class="guide-grid">
@@ -63,7 +64,7 @@
 
         <div class="panel-footer">
           <div class="best-banner">
-            历史最高分：<strong id="startBestScore">0</strong>
+            刘邦舒最高分：<strong id="startBestScore">0</strong>
           </div>
           <button class="primary-btn" id="startBtn" type="button">开始奔跑</button>
         </div>
@@ -79,7 +80,7 @@
 
         <div class="score-summary">
           <div class="summary-box">
-            <span class="summary-label">本次得分</span>
+            <span class="summary-label">刘邦舒本次得分</span>
             <span class="summary-number" id="finalScore">0</span>
           </div>
           <div class="summary-box summary-box--gold">
